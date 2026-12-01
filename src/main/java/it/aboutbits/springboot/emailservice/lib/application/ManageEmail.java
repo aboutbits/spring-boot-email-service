@@ -350,7 +350,10 @@ public class ManageEmail {
 
     // The path is resolved the same way when the email is queued and when it is sent.
     private static Resource existingClasspathResource(String path) throws AttachmentException {
-        var resource = new ClassPathResource(path);
+        // The class loader of the library, not the context class loader of the current thread: on a thread of
+        // ForkJoinPool.commonPool() that is the system class loader, which does not see the classes of an
+        // executable Spring Boot jar.
+        var resource = new ClassPathResource(path, ManageEmail.class.getClassLoader());
         // isReadable() is false for a directory, which exists() accepts, also for a blank path (the classpath root)
         if (!resource.isReadable()) {
             throw new AttachmentException("classpath resource not found or not a file: " + path);
