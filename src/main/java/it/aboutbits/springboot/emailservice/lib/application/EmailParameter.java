@@ -92,8 +92,10 @@ public record EmailParameter(
      * @param classpathResource the content as a path that starts at the root of the classpath, for example
      *                          {@code /templates/mail/images/logo.png} for a file in
      *                          {@code src/main/resources/templates/mail/images}. The leading slash is optional, and
-     *                          a {@code classpath:} prefix is not allowed. Only the path is stored: the content is read
-     *                          from the classpath each time the email is sent, and the
+     *                          a {@code classpath:} prefix is not allowed. The path must be a fixed value of the
+     *                          application. Never build it from user input, because any file on the classpath can be
+     *                          attached, for example {@code application.yml}. Only the path is stored: the content is
+     *                          read from the classpath each time the email is sent, and the
      *                          {@link it.aboutbits.springboot.emailservice.lib.AttachmentDataSource} is not used.
      * @param contentId         if set, the attachment is embedded inline and can be referenced in the htmlBody as
      *                          {@code cid:contentId}

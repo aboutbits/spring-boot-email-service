@@ -85,6 +85,9 @@ The resource must exist when the email is queued, otherwise `schedule`, `sendAsy
 version that queued it. If that version no longer ships the resource, the send fails and is retried like any failed
 send. If it ships other content under the same path, the email goes out with that content.
 
+The path must be a fixed value of the application. Never build it from user input, because any file on the classpath
+can be attached, for example `application.yml`.
+
 #### Inline (CID) attachments
 
 To embed an attachment inline, set a `contentId` on the attachment and reference it in the `htmlBody` via the `cid:` scheme.
