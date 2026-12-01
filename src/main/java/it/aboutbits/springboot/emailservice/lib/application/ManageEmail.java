@@ -91,7 +91,8 @@ public class ManageEmail {
      * email is not tied to a database write.
      *
      * @return the stored email, in state {@link EmailState#PENDING}
-     * @throws EmailException if an attachment payload cannot be stored or a classpath resource does not exist
+     * @throws EmailException if an attachment payload cannot be stored or a classpath resource is missing or not a
+     *                        readable file
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public EmailDto schedule(@Valid EmailParameter email, @NotNull OffsetDateTime scheduledAt) {
@@ -127,7 +128,8 @@ public class ManageEmail {
      * the scheduler alone sends the email.
      *
      * @return the stored email, in state {@link EmailState#PENDING}
-     * @throws EmailException if an attachment payload cannot be stored or a classpath resource does not exist
+     * @throws EmailException if an attachment payload cannot be stored or a classpath resource is missing or not a
+     *                        readable file
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public EmailDto sendAsync(@Valid EmailParameter email) {
@@ -162,8 +164,8 @@ public class ManageEmail {
      * inside the transaction that writes the data.
      *
      * @return the stored email, in state {@link EmailState#SENT}
-     * @throws EmailException if an attachment payload cannot be stored, a classpath resource does not exist or the
-     *                        send fails
+     * @throws EmailException if an attachment payload cannot be stored, a classpath resource is missing or not a
+     *                        readable file, or the send fails
      */
     public EmailDto sendOrFail(@Valid EmailParameter email) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -339,7 +341,7 @@ public class ManageEmail {
             ));
         }
         if (classpathResource != null && fileReference == null) {
-            return existingClasspathResource(classpathResource);
+            return readableClasspathResource(classpathResource);
         }
 
         // Neither source takes precedence over the other: with both or none, the content is not defined.
@@ -349,7 +351,7 @@ public class ManageEmail {
     }
 
     // The path is resolved the same way when the email is queued and when it is sent.
-    private static Resource existingClasspathResource(String path) throws AttachmentException {
+    private static Resource readableClasspathResource(String path) throws AttachmentException {
         // The class loader of the library, not the context class loader of the current thread: on a thread of
         // ForkJoinPool.commonPool() that is the system class loader, which does not see the classes of an
         // executable Spring Boot jar.
@@ -366,7 +368,7 @@ public class ManageEmail {
         for (var attachment : emailData.attachments()) {
             var classpathResource = attachment.classpathResource();
             if (classpathResource != null) {
-                existingClasspathResource(classpathResource);
+                readableClasspathResource(classpathResource);
             }
         }
 

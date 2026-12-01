@@ -80,7 +80,7 @@ The library stores only the path and reads the content each time it sends the em
 `AttachmentDataSource`, so queuing such an email does not depend on it, and an application that only uses classpath
 attachments needs no `AttachmentDataSource` bean.
 
-The resource must exist when the email is queued, otherwise `schedule`, `sendAsync` and `sendOrFail` throw an
+The resource must exist and be a readable file when the email is queued, otherwise `schedule`, `sendAsync` and `sendOrFail` throw an
 `EmailException`. It is read by the version of the application that sends the email, which can be a newer one than the
 version that queued it. If that version no longer ships the resource, the send fails and is retried like any failed
 send. If it ships other content under the same path, the email goes out with that content.
