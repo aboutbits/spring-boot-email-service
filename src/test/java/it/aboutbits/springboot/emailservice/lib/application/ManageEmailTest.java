@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -391,6 +392,21 @@ class ManageEmailTest {
         // The resources are checked first: the payload of the other attachment is not stored and left behind
         verify(attachmentDataSource, never()).storeAttachmentPayload(any());
         verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @ParameterizedTest
+    // a directory, and a blank path, which is the root of the classpath
+    @ValueSource(strings = {"/templates/mail/images", ""})
+    void givenClasspathResourceIsNotAFile_schedule_shouldFail(String classpathResource) {
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1>",
+                classpathAttachment(null, classpathResource)
+        );
+
+        assertThatExceptionOfType(EmailException.class)
+                .isThrownBy(() -> scheduleInTransaction(parameter))
+                .withCauseInstanceOf(AttachmentException.class);
+        assertThat(emailRepository.findAll()).isEmpty();
     }
 
     @Test
