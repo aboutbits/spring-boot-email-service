@@ -20,9 +20,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -48,12 +50,15 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @WithPostgres
 @NullMarked
 class ManageEmailTest {
+    private static final String LOGO_CLASSPATH_RESOURCE = "/templates/mail/images/logo.png";
+
     @MockitoSpyBean
     JavaMailSender javaMailSender;
 
@@ -300,6 +305,148 @@ class ManageEmailTest {
                         .singleElement()
                         .satisfies(violation -> assertThat(violation.getPropertyPath())
                                 .hasToString("schedule.email.attachments[].fileName")));
+    }
+
+    @Test
+    void givenClasspathAttachment_schedule_shouldPersistThePathWithoutStoringAPayload() {
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1><img src=\"cid:header-logo\">",
+                classpathAttachment("header-logo", LOGO_CLASSPATH_RESOURCE)
+        );
+
+        var result = scheduleInTransaction(parameter);
+
+        assertThat(result.state()).isEqualTo(EmailState.PENDING);
+        assertThat(result.attachments()).singleElement().satisfies(attachment -> {
+            assertThat(attachment.classpathResource()).isEqualTo(LOGO_CLASSPATH_RESOURCE);
+            assertThat(attachment.fileReference()).isNull();
+            assertThat(attachment.contentId()).isEqualTo("header-logo");
+        });
+        verifyNoInteractions(attachmentDataSource);
+    }
+
+    @Test
+    void givenClasspathAndPayloadAttachment_sendOrFail_shouldSendTheContentOfBoth() throws Exception {
+        when(attachmentDataSource.storeAttachmentPayload(any())).thenReturn(33L);
+        when(attachmentDataSource.getAttachmentPayload(33L))
+                .thenAnswer(_ -> new ByteArrayInputStream(new byte[]{1, 2, 3}));
+
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1><img src=\"cid:header-logo\">",
+                classpathAttachment("header-logo", LOGO_CLASSPATH_RESOURCE),
+                regularAttachment("x.png")
+        );
+
+        var result = manageEmail.sendOrFail(parameter);
+
+        assertThat(result.state()).isEqualTo(EmailState.SENT);
+
+        var captor = ArgumentCaptor.forClass(MimeMessage.class);
+        verify(javaMailSender).send(captor.capture());
+        var message = captor.getValue();
+        message.saveChanges();
+
+        var parts = flattenParts(message.getContent());
+
+        var inlinePart = parts.stream()
+                .filter(part -> hasDisposition(part, Part.INLINE))
+                .findFirst()
+                .orElseThrow();
+        assertThat(inlinePart.getContentID()).isEqualTo("<header-logo>");
+        assertThat(inlinePart.getContentType()).startsWith("image/png");
+        assertThat(inlinePart.getFileName()).isEqualTo("logo.png");
+        assertThat(inlinePart.getInputStream().readAllBytes())
+                .isEqualTo(new ClassPathResource(LOGO_CLASSPATH_RESOURCE).getContentAsByteArray());
+
+        var attachmentPart = parts.stream()
+                .filter(part -> hasDisposition(part, Part.ATTACHMENT))
+                .findFirst()
+                .orElseThrow();
+        assertThat(attachmentPart.getInputStream().readAllBytes()).isEqualTo(new byte[]{1, 2, 3});
+
+        // Only the payload attachment reaches the data source
+        verify(attachmentDataSource, times(1)).storeAttachmentPayload(any());
+        verify(attachmentDataSource, times(1)).getAttachmentPayload(anyLong());
+    }
+
+    @Test
+    void givenMissingClasspathResource_sendAsync_shouldMarkTheCallersTransactionRollbackOnly()
+            throws AttachmentException {
+        // The payload attachment comes first, the missing resource second
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1>",
+                regularAttachment("x.png"),
+                classpathAttachment(null, "/templates/mail/images/missing.png")
+        );
+
+        var transaction = transactionManager.getTransaction(TransactionDefinition.withDefaults());
+        assertThatExceptionOfType(EmailException.class)
+                .isThrownBy(() -> manageEmail.sendAsync(parameter))
+                .withCauseInstanceOf(AttachmentException.class)
+                .withMessageContaining("/templates/mail/images/missing.png");
+
+        assertThatExceptionOfType(UnexpectedRollbackException.class).isThrownBy(
+                () -> transactionManager.commit(transaction)
+        );
+        assertThat(emailRepository.findAll()).isEmpty();
+        // The resources are checked first: the payload of the other attachment is not stored and left behind
+        verify(attachmentDataSource, never()).storeAttachmentPayload(any());
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @ParameterizedTest
+    // a directory, and a blank path, which is the root of the classpath
+    @ValueSource(strings = {"/templates/mail/images", ""})
+    void givenClasspathResourceIsNotAFile_schedule_shouldFail(String classpathResource) {
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1>",
+                classpathAttachment(null, classpathResource)
+        );
+
+        assertThatExceptionOfType(EmailException.class)
+                .isThrownBy(() -> scheduleInTransaction(parameter))
+                .withCauseInstanceOf(AttachmentException.class);
+        assertThat(emailRepository.findAll()).isEmpty();
+    }
+
+    @Test
+    void givenAttachmentWithPayloadAndClasspathResource_schedule_shouldFail() {
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1>",
+                EmailParameter.Attachment.builder()
+                        .contentType("image/png")
+                        .fileName("logo.png")
+                        .payload(new ByteArrayInputStream(new byte[]{1, 2, 3}))
+                        .classpathResource(LOGO_CLASSPATH_RESOURCE)
+                        .build()
+        );
+
+        assertThatExceptionOfType(ConstraintViolationException.class)
+                .isThrownBy(() -> scheduleInTransaction(parameter))
+                .satisfies(exception -> assertThat(exception.getConstraintViolations())
+                        .singleElement()
+                        .satisfies(violation -> assertThat(violation.getPropertyPath())
+                                .hasToString("schedule.email.attachments[].sourceValid")));
+        verifyNoInteractions(attachmentDataSource);
+    }
+
+    @Test
+    void givenAttachmentWithoutPayloadAndClasspathResource_schedule_shouldFail() {
+        var parameter = getValidParameterWithInlineAttachment(
+                "<h1>Html email body</h1>",
+                EmailParameter.Attachment.builder()
+                        .contentType("image/png")
+                        .fileName("logo.png")
+                        .build()
+        );
+
+        assertThatExceptionOfType(ConstraintViolationException.class)
+                .isThrownBy(() -> scheduleInTransaction(parameter))
+                .satisfies(exception -> assertThat(exception.getConstraintViolations())
+                        .singleElement()
+                        .satisfies(violation -> assertThat(violation.getPropertyPath())
+                                .hasToString("schedule.email.attachments[].sourceValid")));
+        verifyNoInteractions(attachmentDataSource);
     }
 
     @Test
@@ -609,6 +756,15 @@ class ManageEmailTest {
                 .fileName(fileName)
                 .contentId(contentId)
                 .payload(new ByteArrayInputStream(new byte[]{1, 2, 3}))
+                .build();
+    }
+
+    private static EmailParameter.Attachment classpathAttachment(@Nullable String contentId, String classpathResource) {
+        return EmailParameter.Attachment.builder()
+                .contentType("image/png")
+                .fileName("logo.png")
+                .contentId(contentId)
+                .classpathResource(classpathResource)
                 .build();
     }
 

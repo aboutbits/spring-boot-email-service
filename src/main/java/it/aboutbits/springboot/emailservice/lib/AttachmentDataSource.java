@@ -8,6 +8,9 @@ import java.io.InputStream;
 /**
  * Storage for attachment payloads.
  * <p>
+ * Only an attachment that is passed as a payload reaches it. An attachment that is passed as a classpath resource is
+ * read from the classpath when the email is sent, and nothing of it is stored here.
+ * <p>
  * {@link #storeAttachmentPayload} runs inside the transaction of {@code schedule} and {@code sendAsync}: the
  * caller's, or their own if the caller has none.
  * The default JDBC implementation joins that transaction, so payloads commit and roll back together with the

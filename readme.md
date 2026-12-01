@@ -19,7 +19,19 @@ Upgrade notes for each version are in the [GitHub releases](../../releases).
 
 ### Attachments
 
-If you want to use attachments, you will have to define a bean implementing this interface: [AttachmentDataSource.java](src%2Fmain%2Fjava%2Fit%2Faboutbits%2Fspringboot%2Femailservice%2Flib%2FAttachmentDataSource.java)  
+An attachment takes its content from one of two sources:
+
+| Source                       | What the library stores                                                              | Needs an `AttachmentDataSource` |
+|------------------------------|--------------------------------------------------------------------------------------|---------------------------------|
+| `payload` (an `InputStream`) | A copy of the content, written while the email is queued and released after the send | Yes                             |
+| `classpathResource` (a path) | Only the path. The content is read from the classpath when the email is sent         | No                              |
+
+Use `classpathResource` for a file that ships with the application, such as the logo of an email template, and
+`payload` for everything else.
+
+#### Payload attachments
+
+If you want to use payload attachments, you will have to define a bean implementing this interface: [AttachmentDataSource.java](src%2Fmain%2Fjava%2Fit%2Faboutbits%2Fspringboot%2Femailservice%2Flib%2FAttachmentDataSource.java)  
 This step is optional. Where the payloads are stored is a decision of the application: you can provide your own
 implementation (e.g. S3), or register the ready-made `JdbcAttachmentDataSource` shipped with the library, which stores
 payloads in the lib-owned table `email_service_attachment_payloads`:
@@ -33,6 +45,48 @@ public AttachmentDataSource attachmentDataSource(JdbcTemplate jdbcTemplate) {
 ```
 
 By default, `JdbcAttachmentDataSource` creates its table on startup. If you prefer to manage the table yourself (e.g. via Liquibase), disable the built-in migration using the constructor-flag and create the table in your own migrations.
+
+With the bean in place, pass the content of an attachment as an `InputStream`:
+
+```java
+// @formatter:off
+EmailParameter.Attachment.builder()
+        .fileName("invoice.pdf")
+        .contentType("application/pdf")
+        .payload(new ByteArrayInputStream(invoicePdf))
+        .build();
+// @formatter:on
+```
+
+The stream is read while the email is queued, so the content does not have to be available anymore when the email is sent.
+
+#### Classpath attachments
+
+Pass the path of the resource instead of a payload. The path starts at the root of the classpath: a file at
+`src/main/resources/templates/mail/attachments/terms.pdf` has the path `/templates/mail/attachments/terms.pdf`. The
+leading slash is optional.
+
+```java
+// @formatter:off
+EmailParameter.Attachment.builder()
+        .fileName("terms.pdf")
+        .contentType("application/pdf")
+        .classpathResource("/templates/mail/attachments/terms.pdf")
+        .build();
+// @formatter:on
+```
+
+The library stores only the path and reads the content each time it sends the email. Nothing is written to the
+`AttachmentDataSource`, so queuing such an email does not depend on it, and an application that only uses classpath
+attachments needs no `AttachmentDataSource` bean.
+
+The resource must exist and be a readable file when the email is queued, otherwise `schedule`, `sendAsync` and `sendOrFail` throw an
+`EmailException`. It is read by the version of the application that sends the email, which can be a newer one than the
+version that queued it. If that version no longer ships the resource, the send fails and is retried like any failed
+send. If it ships other content under the same path, the email goes out with that content.
+
+The path must be a fixed value of the application. Never build it from user input, because any file on the classpath
+can be attached, for example `application.yml`.
 
 #### Inline (CID) attachments
 
@@ -48,7 +102,7 @@ EmailParameter.builder()
                 .contentId("header-logo")
                 .fileName("logo.png")
                 .contentType("image/png")
-                .payload(new ClassPathResource("/templates/mail/images/logo.png").getInputStream())
+                .classpathResource("/templates/mail/images/logo.png")
                 .build())
         .build();
 // @formatter:on

@@ -18,6 +18,9 @@ import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.InputStreamSource;
+import org.springframework.core.io.Resource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.transaction.IllegalTransactionStateException;
@@ -88,7 +91,8 @@ public class ManageEmail {
      * email is not tied to a database write.
      *
      * @return the stored email, in state {@link EmailState#PENDING}
-     * @throws EmailException if an attachment payload cannot be stored
+     * @throws EmailException if an attachment payload cannot be stored or a classpath resource is missing or not a
+     *                        readable file
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public EmailDto schedule(@Valid EmailParameter email, @NotNull OffsetDateTime scheduledAt) {
@@ -124,7 +128,8 @@ public class ManageEmail {
      * the scheduler alone sends the email.
      *
      * @return the stored email, in state {@link EmailState#PENDING}
-     * @throws EmailException if an attachment payload cannot be stored
+     * @throws EmailException if an attachment payload cannot be stored or a classpath resource is missing or not a
+     *                        readable file
      */
     @Transactional(propagation = Propagation.REQUIRED)
     public EmailDto sendAsync(@Valid EmailParameter email) {
@@ -159,7 +164,8 @@ public class ManageEmail {
      * inside the transaction that writes the data.
      *
      * @return the stored email, in state {@link EmailState#SENT}
-     * @throws EmailException if an attachment payload cannot be stored or the send fails
+     * @throws EmailException if an attachment payload cannot be stored, a classpath resource is missing or not a
+     *                        readable file, or the send fails
      */
     public EmailDto sendOrFail(@Valid EmailParameter email) {
         if (TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -250,7 +256,11 @@ public class ManageEmail {
     // Actually release the attachment payloads of the claimed email.
     void completeClaimedCleanup(final Email email) throws AttachmentException {
         for (var attachment : email.getAttachments()) {
-            attachmentDataSource.releaseAttachment(attachment.getFileReference());
+            var fileReference = attachment.getFileReference();
+            // An attachment that is read from the classpath has no stored payload to release
+            if (fileReference != null) {
+                attachmentDataSource.releaseAttachment(fileReference);
+            }
         }
         email.setAttachmentsCleaned(true);
         transactionTemplate.execute(_ -> emailRepository.save(email));
@@ -308,22 +318,60 @@ public class ManageEmail {
         }
 
         for (var attachment : attachments) {
-            var resource = new ByteArrayResource(FileCopyUtils.copyToByteArray(
-                    attachmentDataSource.getAttachmentPayload(attachment.getFileReference())
-            ));
+            var content = attachmentContent(attachment);
 
             var contentId = attachment.getContentId();
             if (contentId != null) {
-                helper.addInline(contentId, attachment.getFileName(), resource, attachment.getContentType());
+                helper.addInline(contentId, attachment.getFileName(), content, attachment.getContentType());
             } else {
-                helper.addAttachment(attachment.getFileName(), resource, attachment.getContentType());
+                helper.addAttachment(attachment.getFileName(), content, attachment.getContentType());
             }
         }
 
         mailSender.send(message);
     }
 
+    private InputStreamSource attachmentContent(EmailAttachment attachment) throws IOException, AttachmentException {
+        var fileReference = attachment.getFileReference();
+        var classpathResource = attachment.getClasspathResource();
+
+        if (fileReference != null && classpathResource == null) {
+            return new ByteArrayResource(FileCopyUtils.copyToByteArray(
+                    attachmentDataSource.getAttachmentPayload(fileReference)
+            ));
+        }
+        if (classpathResource != null && fileReference == null) {
+            return readableClasspathResource(classpathResource);
+        }
+
+        // Neither source takes precedence over the other: with both or none, the content is not defined.
+        throw new AttachmentException(
+                "attachment must have exactly one of file reference and classpath resource: " + attachment.getId()
+        );
+    }
+
+    // The path is resolved the same way when the email is queued and when it is sent.
+    private static Resource readableClasspathResource(String path) throws AttachmentException {
+        // The class loader of the library, not the context class loader of the current thread: on a thread of
+        // ForkJoinPool.commonPool() that is the system class loader, which does not see the classes of an
+        // executable Spring Boot jar.
+        var resource = new ClassPathResource(path, ManageEmail.class.getClassLoader());
+        // isReadable() is false for a directory, which exists() accepts, also for a blank path (the classpath root)
+        if (!resource.isReadable()) {
+            throw new AttachmentException("classpath resource not found or not a file: " + path);
+        }
+        return resource;
+    }
+
     private Email fromParameter(OffsetDateTime scheduledAt, EmailParameter emailData) throws AttachmentException {
+        // Checked before any payload is stored, so that a missing resource leaves no stored payload behind.
+        for (var attachment : emailData.attachments()) {
+            var classpathResource = attachment.classpathResource();
+            if (classpathResource != null) {
+                readableClasspathResource(classpathResource);
+            }
+        }
+
         var email = new Email();
         email.setState(EmailState.PENDING);
         email.setScheduledAt(scheduledAt);
@@ -340,14 +388,20 @@ public class ManageEmail {
 
         var attachments = new HashSet<EmailAttachment>();
         for (var attachment : emailData.attachments()) {
-            var reference = attachmentDataSource.storeAttachmentPayload(attachment.payload());
-
             var emailAttachment = new EmailAttachment();
             emailAttachment.setEmail(email);
             emailAttachment.setContentType(attachment.contentType());
             emailAttachment.setContentId(attachment.contentId());
             emailAttachment.setFileName(attachment.fileName());
-            emailAttachment.setFileReference(reference);
+
+            // The validation of EmailParameter.Attachment guarantees exactly one of payload and classpathResource.
+            var payload = attachment.payload();
+            if (payload != null) {
+                emailAttachment.setFileReference(attachmentDataSource.storeAttachmentPayload(payload));
+            } else {
+                // Only the path is stored: the content is read from the classpath when the email is sent.
+                emailAttachment.setClasspathResource(attachment.classpathResource());
+            }
 
             attachments.add(emailAttachment);
         }

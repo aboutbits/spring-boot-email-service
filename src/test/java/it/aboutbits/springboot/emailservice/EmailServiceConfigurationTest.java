@@ -52,6 +52,30 @@ class EmailServiceConfigurationTest {
         ).withCauseInstanceOf(AttachmentException.class);
     }
 
+    @Test
+    void givenNoAttachmentDataSourceBean_scheduleWithClasspathAttachment_shouldSucceed() {
+        var parameter = EmailParameter.builder()
+                .subject("Example email subject")
+                .textBody("Email body")
+                .htmlBody("<h1>Html email body</h1>")
+                .recipient("person1@example.com")
+                .attachment(
+                        EmailParameter.Attachment.builder()
+                                .contentType("image/png")
+                                .fileName("logo.png")
+                                .classpathResource("/templates/mail/images/logo.png")
+                                .build()
+                )
+                .fromAddress("somebody@aboutbits.it")
+                .fromName("somebody")
+                .build();
+
+        var result = manageEmail.schedule(parameter, OffsetDateTime.now());
+
+        assertThat(result.state()).isEqualTo(EmailState.PENDING);
+        assertThat(result.attachments()).hasSize(1);
+    }
+
     private static EmailParameter getValidParameterWithoutAttachment() {
         return EmailParameter.builder()
                 .subject("Example email subject")
