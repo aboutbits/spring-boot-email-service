@@ -83,16 +83,37 @@ public record EmailParameter(
                 .toList();
     }
 
+    /**
+     * An attachment takes its content from exactly one source, {@code payload} or {@code classpathResource}.
+     *
+     * @param payload           the content as a stream. It is copied into the
+     *                          {@link it.aboutbits.springboot.emailservice.lib.AttachmentDataSource} while the email
+     *                          is queued, and released again after the email is sent.
+     * @param classpathResource the content as a path that starts at the root of the classpath, for example
+     *                          {@code /templates/mail/images/logo.png} for a file in
+     *                          {@code src/main/resources/templates/mail/images}. The leading slash is optional, and
+     *                          a {@code classpath:} prefix is not allowed. Only the path is stored: the content is read
+     *                          from the classpath each time the email is sent, and the
+     *                          {@link it.aboutbits.springboot.emailservice.lib.AttachmentDataSource} is not used.
+     * @param contentId         if set, the attachment is embedded inline and can be referenced in the htmlBody as
+     *                          {@code cid:contentId}
+     */
     @Builder
     public record Attachment(
+            @Nullable
             InputStream payload,
+            @Nullable
+            String classpathResource,
             @NotBlank
             String fileName,
             @NotBlank
             String contentType,
-            // if set, the attachment is embedded inline and can be referenced in the htmlBody as "cid:contentId"
             @Nullable
             String contentId
     ) {
+        @AssertTrue(message = "exactly one of payload and classpathResource must be set")
+        public boolean isSourceValid() {
+            return (payload == null) != (classpathResource == null);
+        }
     }
 }

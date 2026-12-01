@@ -2,12 +2,17 @@ package it.aboutbits.springboot.emailservice.lib.application;
 
 import it.aboutbits.springboot.emailservice.lib.EmailState;
 import it.aboutbits.springboot.emailservice.lib.jpa.EmailRepository;
+import it.aboutbits.springboot.emailservice.lib.model.Email;
+import it.aboutbits.springboot.emailservice.lib.model.EmailAttachment;
 import it.aboutbits.springboot.emailservice.support.database.WithPostgres;
 import it.aboutbits.springboot.emailservice.support.database.factory.EmailFactory;
 import jakarta.mail.internet.MimeMessage;
 import org.jspecify.annotations.NullMarked;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mail.MailSendException;
@@ -16,6 +21,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.OffsetDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -135,6 +142,64 @@ class SendScheduledEmailsTest {
     }
 
     @Test
+    void givenClasspathAttachment_sendEmails_shouldSendWithoutAnAttachmentDataSource() {
+        // This context has no AttachmentDataSource bean: a classpath attachment must not need one
+        emailRepository.save(emailWithAttachment(null, "/templates/mail/images/logo.png"));
+
+        sendScheduledEmails.sendEmails();
+
+        assertThat(emailRepository.findAll())
+                .singleElement()
+                .satisfies(email -> {
+                    assertThat(email.getState()).isEqualTo(EmailState.SENT);
+                    assertThat(email.getErrorMessage()).isNull();
+                });
+        verify(javaMailSender, times(1)).send(any(MimeMessage.class));
+    }
+
+    @Test
+    void givenClasspathResourceNoLongerExists_sendEmails_shouldRetryLikeAnyFailedSend() {
+        emailRepository.save(emailWithAttachment(null, "/templates/mail/images/removed.png"));
+
+        sendScheduledEmails.sendEmails();
+
+        assertThat(emailRepository.findAll())
+                .singleElement()
+                .satisfies(email -> {
+                    assertThat(email.getState()).isEqualTo(EmailState.PENDING);
+                    assertThat(email.getAttempts()).isEqualTo(1);
+                    assertThat(email.getErrorMessage()).contains("/templates/mail/images/removed.png");
+                });
+        verify(javaMailSender, times(0)).send(any(MimeMessage.class));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            // both sources
+            "33, /templates/mail/images/logo.png",
+            // no source
+            ","
+    })
+    void givenAttachmentWithoutExactlyOneSource_sendEmails_shouldFailTheSend(
+            @Nullable Long fileReference,
+            @Nullable String classpathResource
+    ) {
+        emailRepository.save(emailWithAttachment(fileReference, classpathResource));
+
+        sendScheduledEmails.sendEmails();
+
+        // Neither source takes precedence over the other: nothing is sent
+        assertThat(emailRepository.findAll())
+                .singleElement()
+                .satisfies(email -> {
+                    assertThat(email.getState()).isEqualTo(EmailState.PENDING);
+                    assertThat(email.getErrorMessage())
+                            .contains("exactly one of file reference and classpath resource");
+                });
+        verify(javaMailSender, times(0)).send(any(MimeMessage.class));
+    }
+
+    @Test
     void givenStuckSendingRow_sendEmails_shouldRecoverAndResend() {
         var staleStart = OffsetDateTime.now().minusMinutes(10);
         emailRepository.save(
@@ -217,5 +282,19 @@ class SendScheduledEmailsTest {
                 .allMatch(email -> email.getState() == EmailState.SENT)
                 .allMatch(email -> email.getAttempts() == 1);
         verify(javaMailSender, times(totalEmails)).send(any(MimeMessage.class));
+    }
+
+    private static Email emailWithAttachment(@Nullable Long fileReference, @Nullable String classpathResource) {
+        var email = EmailFactory.once().build();
+
+        var attachment = new EmailAttachment();
+        attachment.setEmail(email);
+        attachment.setFileName("logo.png");
+        attachment.setContentType("image/png");
+        attachment.setFileReference(fileReference);
+        attachment.setClasspathResource(classpathResource);
+        email.setAttachments(new HashSet<>(Set.of(attachment)));
+
+        return email;
     }
 }

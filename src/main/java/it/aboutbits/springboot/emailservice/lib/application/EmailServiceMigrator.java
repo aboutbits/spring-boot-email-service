@@ -78,6 +78,9 @@ public class EmailServiceMigrator {
 
                  alter table email_service_email_attachments add column if not exists content_id text;
 
+                 alter table email_service_email_attachments add column if not exists classpath_resource text;
+                 alter table email_service_email_attachments alter column file_reference drop not null;
+
                  update email_service_emails
                     set execution_end_time = sent_at
                   where sent_at is not null

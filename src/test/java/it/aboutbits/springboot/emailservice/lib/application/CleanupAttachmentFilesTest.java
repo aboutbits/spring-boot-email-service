@@ -83,6 +83,35 @@ class CleanupAttachmentFilesTest {
     }
 
     @Test
+    void givenClasspathAttachment_cleanupAttachments_shouldReleaseOnlyTheStoredPayload() throws AttachmentException {
+        var email = EmailFactory.once().state(EmailState.SENT).build();
+
+        var payloadAttachment = new EmailAttachment();
+        payloadAttachment.setEmail(email);
+        payloadAttachment.setFileName("file.png");
+        payloadAttachment.setContentType("image/png");
+        payloadAttachment.setFileReference(250L);
+
+        var classpathAttachment = new EmailAttachment();
+        classpathAttachment.setEmail(email);
+        classpathAttachment.setFileName("logo.png");
+        classpathAttachment.setContentType("image/png");
+        classpathAttachment.setClasspathResource("/templates/mail/images/logo.png");
+
+        email.setAttachments(new HashSet<>(Set.of(payloadAttachment, classpathAttachment)));
+        emailRepository.save(email);
+
+        cleanupAttachmentFiles.cleanupAttachments();
+
+        assertThat(emailRepository.findAll())
+                .singleElement()
+                .satisfies(reloaded -> assertThat(reloaded.isAttachmentsCleaned()).isTrue());
+        verify(attachmentDataSource, times(1)).releaseAttachment(250L);
+        verify(attachmentDataSource, times(1)).releaseAttachment(anyLong());
+        verify(attachmentCleanerCallback).report(new AttachmentCleanerCallback.Report(1, 1, 0));
+    }
+
+    @Test
     void givenReleaseFails_cleanupAttachments_shouldLeaveClaimForStaleRecovery() throws AttachmentException {
         var email = persistCleanableEmail(300L);
         doThrow(new AttachmentException()).when(attachmentDataSource).releaseAttachment(300L);
