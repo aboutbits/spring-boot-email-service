@@ -45,7 +45,7 @@
         <java.version>25</java.version>
         <mapstruct.version>1.6.3</mapstruct.version>
         <nullaway.version>0.14.4</nullaway.version>
-        <errorprone.version>2.52.0</errorprone.version>
+        <errorprone.version>2.53.0</errorprone.version>
     </properties>
 
     <dependencyManagement>
